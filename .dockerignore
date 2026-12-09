@@ -1,0 +1,35 @@
+# Git and CI
+.git
+.gitignore
+Jenkinsfile
+
+# Python caches and environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+*.egg-info/
+build/
+dist/
+
+# Tests, reports, and docs
+tests/
+docs/
+reports/
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.ruff_cache/
+.mypy_cache/
+
+# Installers and media
+install.bat
+install.ps1
+install.sh
+scripts/
+*.jpg
+*.png
+*.log
