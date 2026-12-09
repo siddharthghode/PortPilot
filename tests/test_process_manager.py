@@ -205,3 +205,26 @@ def test_get_port_processes():
     procs = proc_mgr.get_port_processes(80)
     assert len(procs) == 1
     assert procs[0].pid == 123
+
+
+def test_terminate_process_sigkill_without_sigkill_attr(sample_process_info, monkeypatch):
+    proc_mgr = ProcessManager()
+    mock_proc = MagicMock()
+    monkeypatch.delattr(signal, "SIGKILL", raising=False)
+
+    with (
+        patch.object(proc_mgr, "validate_target_process"),
+        patch("psutil.Process", return_value=mock_proc),
+        patch.object(proc_mgr, "_wait_for_exit", return_value=True),
+        patch.object(proc_mgr, "_is_port_freed", return_value=True),
+    ):
+        res = proc_mgr.terminate_process(
+            port=8000,
+            proc_info=sample_process_info,
+            timeout=1.0,
+            dry_run=False,
+            use_sigkill=True,
+        )
+        assert res.success is True
+        assert res.signal_sent == "SIGKILL"
+        mock_proc.kill.assert_called_once_with()

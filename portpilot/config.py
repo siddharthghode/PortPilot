@@ -2,6 +2,7 @@
 
 import json
 import os
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -90,27 +91,41 @@ class Config:
                 return p
 
         # Check standard user locations
+        user_candidates: list[Path] = []
+        if sys.platform == "win32":
+            appdata = os.environ.get("APPDATA")
+            if appdata:
+                user_candidates.extend(
+                    [
+                        Path(appdata) / "portpilot" / "config.toml",
+                        Path(appdata) / "portpilot" / "config.json",
+                    ]
+                )
+
         xdg_config_home = os.environ.get("XDG_CONFIG_HOME")
         config_dir = Path(xdg_config_home) if xdg_config_home else Path.home() / ".config"
 
-        user_candidates = [
-            config_dir / "portpilot" / "config.toml",
-            config_dir / "portpilot" / "config.json",
-            Path.home() / ".portpilot.toml",
-            Path.home() / ".portpilot.json",
-        ]
+        user_candidates.extend(
+            [
+                config_dir / "portpilot" / "config.toml",
+                config_dir / "portpilot" / "config.json",
+                Path.home() / ".portpilot.toml",
+                Path.home() / ".portpilot.json",
+            ]
+        )
         for candidate in user_candidates:
             if candidate.is_file():
                 return candidate
 
-        # System-wide candidates
-        system_candidates = [
-            Path("/etc/portpilot/config.toml"),
-            Path("/etc/portpilot/config.json"),
-        ]
-        for candidate in system_candidates:
-            if candidate.is_file():
-                return candidate
+        # System-wide candidates (POSIX/Linux)
+        if sys.platform != "win32":
+            system_candidates = [
+                Path("/etc/portpilot/config.toml"),
+                Path("/etc/portpilot/config.json"),
+            ]
+            for candidate in system_candidates:
+                if candidate.is_file():
+                    return candidate
 
         return None
 

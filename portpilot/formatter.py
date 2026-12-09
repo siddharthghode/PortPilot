@@ -2,6 +2,8 @@
 
 import json
 import re
+import sys
+from typing import Any
 
 from portpilot.inspector import ProcessInspector
 from portpilot.models import (
@@ -130,9 +132,14 @@ class OutputFormatter:
             )
 
         if has_restricted_pid:
+            elevate_cmd = (
+                "Run PowerShell/Terminal as Administrator"
+                if sys.platform == "win32"
+                else "Run with sudo (e.g. 'sudo portpilot check')"
+            )
             lines.append(
                 self.colors.gray(
-                    "Note: PID/process details for system or other users' sockets are hidden by OS permissions. Run with sudo (e.g. 'sudo portpilot check') to view PIDs."
+                    f"Note: PID/process details for system or other users' sockets are hidden by OS permissions. {elevate_cmd} to view PIDs."
                 )
             )
 
@@ -187,10 +194,13 @@ class OutputFormatter:
 
         if not port_info.processes:
             if port_info.status == PortStatus.OCCUPIED:
+                elevate_hint = (
+                    "run terminal as Administrator"
+                    if sys.platform == "win32"
+                    else "run with elevated privileges (sudo)"
+                )
                 lines.append(
-                    self.colors.yellow(
-                        "  Processes:     No PID identifiable (run with elevated privileges)"
-                    )
+                    self.colors.yellow(f"  Processes:     No PID identifiable ({elevate_hint})")
                 )
             else:
                 lines.append("  Processes:     None (port is unoccupied)")
@@ -316,5 +326,30 @@ class OutputFormatter:
                 )
         else:
             lines.append(self.colors.red(f"[FAILURE] {result.message}"))
+
+        return "\n".join(lines)
+
+    # --- ENVIRONMENT DOCTOR FORMATTING ---
+
+    def format_doctor(self, report: dict[str, Any], as_json: bool = False) -> str:
+        """Format environment diagnostics report for Linux and Windows."""
+        if as_json:
+            return json.dumps(report, indent=2)
+
+        lines: list[str] = [
+            self.colors.bold("PORTPILOT ENVIRONMENT DOCTOR"),
+            "=" * 60,
+            f"  Platform:        {report['platform']} ({report['machine']})",
+            f"  Python:          {report['python_version']}",
+            f"  Elevated:        {'Yes' if report['is_elevated'] else 'No (standard user)'}",
+            f"  Config File:     {report['config_file'] or 'Built-in defaults'}",
+            "",
+            self.colors.bold("CAPABILITIES:"),
+        ]
+
+        for check in report.get("checks", []):
+            ok = check["available"]
+            badge = self.colors.pass_badge() if ok else self.colors.warn_badge()
+            lines.append(f"  {pad_ansi(badge, 8)} {check['name']:<20} {check['detail']}")
 
         return "\n".join(lines)

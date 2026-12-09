@@ -91,3 +91,16 @@ def test_env_var_config_lookup(tmp_path: Path, monkeypatch):
 
     cfg = Config.load()
     assert cfg.default_ports == [1234]
+
+
+def test_windows_appdata_config_lookup(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("PORTPILOT_CONFIG", raising=False)
+    monkeypatch.setattr("sys.platform", "win32")
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+
+    win_cfg_dir = tmp_path / "portpilot"
+    win_cfg_dir.mkdir(parents=True)
+    (win_cfg_dir / "config.toml").write_text("default_ports = [7777]\n", encoding="utf-8")
+
+    cfg = Config.load()
+    assert cfg.default_ports == [7777]

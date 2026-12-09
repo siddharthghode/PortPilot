@@ -2,6 +2,7 @@
 
 import os
 import signal
+import sys
 import time
 
 import psutil
@@ -72,9 +73,12 @@ class ProcessManager:
         except psutil.NoSuchProcess as err:
             raise CriticalProcessError(f"Process PID {pid} no longer exists.") from err
         except psutil.AccessDenied as err:
-            raise ProcessPermissionError(
-                f"Access denied inspecting PID {pid}. Elevated privileges (sudo) required."
-            ) from err
+            hint = (
+                "Run as Administrator."
+                if sys.platform == "win32"
+                else "Elevated privileges (sudo) required."
+            )
+            raise ProcessPermissionError(f"Access denied inspecting PID {pid}. {hint}") from err
 
         if proc_info.create_time is not None:
             try:
@@ -91,7 +95,7 @@ class ProcessManager:
         """Generate warnings for potentially sensitive or managed processes."""
         warnings: list[str] = []
 
-        # Systemd warning
+        # Systemd warning (Linux)
         if proc_info.is_systemd:
             unit = proc_info.systemd_service or "systemd unit"
             warnings.append(
@@ -105,7 +109,7 @@ class ProcessManager:
             container = proc_info.docker_container_id or "Docker container"
             warnings.append(
                 f"Process PID {proc_info.pid} is managed by Docker ({container}). "
-                f"Recommended action: docker stop {container} or docker-compose down"
+                f"Recommended action: docker stop {container} or docker compose down"
             )
 
         # Database warning
@@ -144,7 +148,11 @@ class ProcessManager:
                 dry_run=True,
             )
 
-        target_signal = signal.SIGKILL if use_sigkill else signal.SIGTERM
+        sigkill_value = getattr(signal, "SIGKILL", None)
+        use_proc_kill = use_sigkill and sigkill_value is None
+        target_signal = (
+            sigkill_value if (use_sigkill and sigkill_value is not None) else signal.SIGTERM
+        )
         sig_name = "SIGKILL" if use_sigkill else "SIGTERM"
 
         try:
@@ -167,12 +175,20 @@ class ProcessManager:
         # Send termination signal without shell
         try:
             logger.info("Sending %s to PID %d (%s)...", sig_name, pid, proc_info.name)
-            proc.send_signal(target_signal)
+            if use_proc_kill:
+                proc.kill()
+            else:
+                proc.send_signal(target_signal)
         except ProcessLookupError:
             pass  # Already terminated
         except PermissionError as err:
+            hint = (
+                "Run as Administrator."
+                if sys.platform == "win32"
+                else "Run with elevated privileges."
+            )
             raise ProcessPermissionError(
-                f"Permission denied sending {sig_name} to PID {pid}. Run with elevated privileges."
+                f"Permission denied sending {sig_name} to PID {pid}. {hint}"
             ) from err
 
         # Wait for graceful exit within timeout

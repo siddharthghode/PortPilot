@@ -61,6 +61,46 @@ def test_formatter_check_results_restricted_pid_hint():
     assert "sudo portpilot check" in out
 
 
+def test_formatter_check_results_windows_hint(monkeypatch):
+    monkeypatch.setattr("sys.platform", "win32")
+    formatter = OutputFormatter(color_enabled=False)
+    restricted_proc = ProcessInfo(pid=0, name="<access-restricted>", status="restricted")
+    info = PortInfo(
+        port=5432,
+        protocol=Protocol.TCP,
+        status=PortStatus.OCCUPIED,
+        local_address="127.0.0.1:5432",
+        processes=[restricted_proc],
+    )
+
+    out = formatter.format_check_results([info], as_json=False)
+    assert "Run PowerShell/Terminal as Administrator" in out
+
+
+def test_formatter_doctor_text_and_json():
+    formatter = OutputFormatter(color_enabled=False)
+    report = {
+        "version": "0.1.0",
+        "platform": "Windows 11",
+        "machine": "AMD64",
+        "python_version": "3.12.0",
+        "is_elevated": False,
+        "config_file": None,
+        "checks": [
+            {"name": "psutil", "available": True, "detail": "v6.0.0"},
+            {"name": "Docker CLI", "available": False, "detail": "Not found"},
+        ],
+    }
+
+    text_out = formatter.format_doctor(report, as_json=False)
+    assert "Windows 11" in text_out
+    assert "[PASS]" in text_out
+    assert "[WARN]" in text_out
+
+    json_out = formatter.format_doctor(report, as_json=True)
+    assert '"platform": "Windows 11"' in json_out
+
+
 def test_formatter_inspect_empty_and_restricted():
     formatter = OutputFormatter(color_enabled=False)
 

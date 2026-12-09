@@ -140,8 +140,20 @@ def parse_port_range(range_str: str, max_ports: int = 10000) -> list[int]:
     return list(range(start, end + 1))
 
 
+def is_windows() -> bool:
+    """Return True if running on native Windows."""
+    return sys.platform == "win32"
+
+
 def is_root() -> bool:
-    """Return True if running as root/superuser."""
+    """Return True if running with elevated OS privileges (root on POSIX, Admin on Windows)."""
+    if is_windows():
+        try:
+            import ctypes
+
+            return bool(ctypes.windll.shell32.IsUserAnAdmin())  # type: ignore[attr-defined]
+        except Exception:
+            return False
     return os.geteuid() == 0 if hasattr(os, "geteuid") else False
 
 

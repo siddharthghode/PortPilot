@@ -114,3 +114,47 @@ def test_invalid_port_raises_error():
     scanner = PortScanner()
     with pytest.raises(PortValidationError):
         scanner.scan_port(99999)
+
+
+def test_scan_all_listening(tcp_test_server):
+    _, port, _ = tcp_test_server
+    scanner = PortScanner()
+
+    results = scanner.scan_all_listening(Protocol.TCP)
+    ports = [r.port for r in results]
+    assert port in ports
+    assert ports == sorted(ports)
+    matched = next(r for r in results if r.port == port)
+    assert matched.status == PortStatus.OCCUPIED
+
+
+def test_netstat_fallback_parsing(monkeypatch):
+    scanner = PortScanner()
+    tcp_sample = (
+        "Active Connections\n\n"
+        "  Proto  Local Address          Foreign Address        State           PID\n"
+        "  TCP    127.0.0.1:5432         0.0.0.0:0              LISTENING       4321\n"
+        "  TCP    127.0.0.1:5432         127.0.0.1:51234        ESTABLISHED     4321\n"
+        "  TCP    [::]:8080              [::]:0                 LISTENING       0\n"
+    )
+    udp_sample = (
+        "Active Connections\n\n"
+        "  Proto  Local Address          Foreign Address        State           PID\n"
+        "  UDP    0.0.0.0:5353           *:*                                    2222\n"
+    )
+
+    monkeypatch.setattr("sys.platform", "win32")
+    with patch("subprocess.run") as mock_run:
+        mock_run.return_value.returncode = 0
+        mock_run.return_value.stdout = tcp_sample
+        tcp_res = scanner._get_fallback_sockets(Protocol.TCP)
+        assert 5432 in tcp_res
+        assert tcp_res[5432][0]["pid"] == 4321
+        assert len(tcp_res[5432]) == 1  # ESTABLISHED ignored
+        assert 8080 in tcp_res
+        assert tcp_res[8080][0]["pid"] is None
+
+        mock_run.return_value.stdout = udp_sample
+        udp_res = scanner._get_fallback_sockets(Protocol.UDP)
+        assert 5353 in udp_res
+        assert udp_res[5353][0]["pid"] == 2222

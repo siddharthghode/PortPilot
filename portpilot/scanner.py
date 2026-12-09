@@ -1,7 +1,8 @@
-"""Port scanner for local TCP and UDP sockets using psutil and ss fallback."""
+"""Port scanner for local TCP and UDP sockets using psutil and OS fallbacks."""
 
 import re
 import subprocess
+import sys
 from collections import defaultdict
 from typing import Any
 
@@ -35,73 +36,83 @@ class PortScanner:
 
         # Retrieve all system listening/bound connections indexed by port
         connections_by_port, global_error = self._get_active_sockets(protocol)
+        return [
+            self._build_port_info(port, protocol, connections_by_port.get(port, []), global_error)
+            for port in ports
+        ]
 
-        results: list[PortInfo] = []
-        for port in ports:
-            matched = connections_by_port.get(port, [])
-            services = self.service_registry.get_service_names_for_port(port, protocol)
+    def scan_all_listening(self, protocol: Protocol = Protocol.TCP) -> list[PortInfo]:
+        """Scan and return all currently listening/bound ports on the host."""
+        connections_by_port, global_error = self._get_active_sockets(protocol)
+        ports = sorted(connections_by_port.keys())
+        return [
+            self._build_port_info(port, protocol, connections_by_port[port], global_error)
+            for port in ports
+        ]
 
-            if matched:
-                # Port is occupied
-                addresses = set()
-                processes: list[ProcessInfo] = []
-                seen_pids = set()
+    def _build_port_info(
+        self,
+        port: int,
+        protocol: Protocol,
+        matched: list[dict[str, Any]],
+        global_error: str | None,
+    ) -> PortInfo:
+        """Build a PortInfo object from matched socket records for a port."""
+        services = self.service_registry.get_service_names_for_port(port, protocol)
 
-                for entry in matched:
-                    laddr = entry.get("laddr")
-                    if laddr:
-                        addresses.add(laddr)
-                    pid = entry.get("pid")
-                    if pid:
-                        if pid not in seen_pids:
-                            seen_pids.add(pid)
-                            proc_info = self.inspector.inspect_pid(pid)
-                            processes.append(proc_info)
-                    else:
-                        # Process ID hidden by OS permissions
-                        if 0 not in seen_pids:
-                            seen_pids.add(0)
-                            processes.append(
-                                ProcessInfo(
-                                    pid=0,
-                                    name="<access-restricted>",
-                                    username="<elevated/system>",
-                                    status="restricted",
-                                )
+        if matched:
+            addresses = set()
+            processes: list[ProcessInfo] = []
+            seen_pids = set()
+
+            for entry in matched:
+                laddr = entry.get("laddr")
+                if laddr:
+                    addresses.add(laddr)
+                pid = entry.get("pid")
+                if pid:
+                    if pid not in seen_pids:
+                        seen_pids.add(pid)
+                        proc_info = self.inspector.inspect_pid(pid)
+                        processes.append(proc_info)
+                else:
+                    # Process ID hidden by OS permissions
+                    if 0 not in seen_pids:
+                        seen_pids.add(0)
+                        processes.append(
+                            ProcessInfo(
+                                pid=0,
+                                name="<access-restricted>",
+                                username="<elevated/system>",
+                                status="restricted",
                             )
+                        )
 
-                local_addr_str = ", ".join(sorted(addresses)) if addresses else "unknown"
-                results.append(
-                    PortInfo(
-                        port=port,
-                        protocol=protocol,
-                        status=PortStatus.OCCUPIED,
-                        local_address=local_addr_str,
-                        processes=processes,
-                        services=services,
-                    )
-                )
-            else:
-                # Port is available or permission error
-                status = PortStatus.AVAILABLE
-                error = None
-                if global_error:
-                    status = PortStatus.PERMISSION_DENIED
-                    error = global_error
+            local_addr_str = ", ".join(sorted(addresses)) if addresses else "unknown"
+            return PortInfo(
+                port=port,
+                protocol=protocol,
+                status=PortStatus.OCCUPIED,
+                local_address=local_addr_str,
+                processes=processes,
+                services=services,
+            )
 
-                results.append(
-                    PortInfo(
-                        port=port,
-                        protocol=protocol,
-                        status=status,
-                        local_address=None,
-                        processes=[],
-                        services=services,
-                        error=error,
-                    )
-                )
+        status = PortStatus.AVAILABLE
+        error = None
+        if global_error:
+            status = PortStatus.PERMISSION_DENIED
+            error = global_error
 
-        return results
+        return PortInfo(
+            port=port,
+            protocol=protocol,
+            status=status,
+            local_address=None,
+            processes=[],
+            services=services,
+            error=error,
+        )
 
     def _get_active_sockets(
         self, protocol: Protocol
@@ -141,33 +152,106 @@ class PortScanner:
                         }
                     )
         except (psutil.AccessDenied, PermissionError) as err:
-            logger.warning("psutil.net_connections AccessDenied: %s. Falling back to ss.", err)
+            logger.warning(
+                "psutil.net_connections AccessDenied: %s. Falling back to OS utility.", err
+            )
             error = "Access denied: elevated privileges required for complete inspection."
         except Exception as err:
-            logger.debug("psutil.net_connections error: %s. Trying ss.", err)
+            logger.debug("psutil.net_connections error: %s. Trying OS fallback.", err)
 
-        # If psutil failed or returned no listening ports, or if PIDs were missing,
-        # augment / fallback with `ss` command
-        ss_conns = self._get_sockets_from_ss(protocol)
-        if not psutil_worked and ss_conns:
-            return ss_conns, None
+        # Augment / fallback with Linux `ss` or Windows `netstat`
+        fallback_conns = self._get_fallback_sockets(protocol)
+        if not psutil_worked and fallback_conns:
+            return fallback_conns, None
 
-        # Augment missing PIDs from ss if psutil had pid=None
-        if ss_conns:
-            for port, ss_entries in ss_conns.items():
+        # Augment missing PIDs from OS fallback if psutil had pid=None
+        if fallback_conns:
+            for port, fb_entries in fallback_conns.items():
                 if port not in connections_by_port:
-                    connections_by_port[port].extend(ss_entries)
+                    connections_by_port[port].extend(fb_entries)
                 else:
                     # Supplement PID info if psutil missed it
                     existing_entries = connections_by_port[port]
                     for entry in existing_entries:
                         if entry.get("pid") is None:
-                            for ss_entry in ss_entries:
-                                if ss_entry.get("pid"):
-                                    entry["pid"] = ss_entry["pid"]
+                            for fb_entry in fb_entries:
+                                if fb_entry.get("pid"):
+                                    entry["pid"] = fb_entry["pid"]
                                     break
 
         return connections_by_port, error
+
+    def _get_fallback_sockets(self, protocol: Protocol) -> dict[int, list[dict[str, Any]]]:
+        """Use platform-appropriate OS socket inspection fallback."""
+        if sys.platform.startswith("linux"):
+            return self._get_sockets_from_ss(protocol)
+        if sys.platform == "win32":
+            return self._get_sockets_from_netstat(protocol)
+        return {}
+
+    def _get_sockets_from_netstat(self, protocol: Protocol) -> dict[int, list[dict[str, Any]]]:
+        """Execute and parse Windows `netstat -ano` to inspect listening/bound sockets."""
+        connections_by_port: dict[int, list[dict[str, Any]]] = defaultdict(list)
+        proto_arg = "tcp" if protocol == Protocol.TCP else "udp"
+
+        try:
+            proc = subprocess.run(
+                ["netstat", "-ano", "-p", proto_arg],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=5,
+            )
+            if proc.returncode != 0:
+                logger.debug("netstat command failed with returncode %d", proc.returncode)
+                return connections_by_port
+
+            for line in proc.stdout.splitlines():
+                parts = line.strip().split()
+                if not parts:
+                    continue
+                proto_col = parts[0].upper()
+                if proto_col not in ("TCP", "UDP"):
+                    continue
+
+                if protocol == Protocol.TCP:
+                    # Expected: TCP <local_addr> <foreign_addr> <state> <pid>
+                    if len(parts) < 5 or parts[3].upper() != "LISTENING":
+                        continue
+                    local_addr = parts[1]
+                    pid_str = parts[4]
+                else:
+                    # Expected: UDP <local_addr> <foreign_addr> <pid>
+                    if len(parts) < 4:
+                        continue
+                    local_addr = parts[1]
+                    pid_str = parts[3]
+
+                ip, port = self._parse_ss_address(local_addr)
+                if port is None:
+                    continue
+
+                try:
+                    pid_val: int | None = int(pid_str)
+                    if pid_val == 0:
+                        pid_val = None
+                except ValueError:
+                    pid_val = None
+
+                connections_by_port[port].append(
+                    {
+                        "laddr": local_addr,
+                        "ip": ip,
+                        "port": port,
+                        "pid": pid_val,
+                        "status": "LISTEN" if protocol == Protocol.TCP else "UNCONN",
+                        "protocol": protocol,
+                    }
+                )
+        except Exception as err:
+            logger.debug("Failed running netstat fallback: %s", err)
+
+        return connections_by_port
 
     def _get_sockets_from_ss(self, protocol: Protocol) -> dict[int, list[dict[str, Any]]]:
         """Execute and parse Linux `ss` command to inspect listening sockets."""

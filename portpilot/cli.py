@@ -1,13 +1,17 @@
 """CLI argument parser and command dispatcher for PortPilot."""
 
 import argparse
+import platform
+import shutil
 import sys
+from typing import Any
 
 from portpilot import __version__
 from portpilot.config import Config
 from portpilot.docker_check import DockerComposeChecker
 from portpilot.docker_compose import DockerComposeRunner
 from portpilot.exceptions import (
+    ComposeError,
     CriticalProcessError,
     PortPilotError,
     ProcessPermissionError,
@@ -18,7 +22,7 @@ from portpilot.models import Protocol
 from portpilot.process_manager import ProcessManager
 from portpilot.scanner import PortScanner
 from portpilot.services import ServiceRegistry
-from portpilot.utils import parse_port_range, parse_ports, validate_port
+from portpilot.utils import is_root, parse_port_range, parse_ports, validate_port
 
 logger = get_logger()
 
@@ -48,7 +52,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     parser = argparse.ArgumentParser(
         prog="portpilot",
-        description="PortPilot: Linux Port & Process Management CLI for Developers",
+        description="PortPilot: Cross-Platform Port & Process Management CLI for Linux and Windows",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         parents=[common_parser],
     )
@@ -78,6 +82,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--services",
         action="store_true",
         help="Scan all known development service ports",
+    )
+    check_group.add_argument(
+        "-a",
+        "--all",
+        action="store_true",
+        help="Scan all currently listening/bound ports on the system",
     )
     check_parser.add_argument(
         "--protocol",
@@ -176,6 +186,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="Arguments forwarded to docker compose (e.g. up -d, down)",
     )
 
+    # Command 7: doctor
+    subparsers.add_parser(
+        "doctor",
+        help="Inspect OS environment, socket backends, privileges, and Docker availability",
+        parents=[common_parser],
+    )
+
     return parser
 
 
@@ -223,6 +240,8 @@ def run_cli(argv: list[str] | None = None) -> int:
             return handle_preflight(args, scanner, formatter)
         elif cmd == "compose":
             return handle_compose(args, scanner, formatter)
+        elif cmd == "doctor":
+            return handle_doctor(args, formatter)
         else:
             parser.print_help()
             return 1
@@ -250,18 +269,26 @@ def handle_check(
 
     if getattr(args, "ports", None):
         ports = parse_ports(args.ports)
+        results = scanner.scan_ports(ports, protocol=proto)
     elif getattr(args, "range", None):
         ports = parse_port_range(args.range)
+        results = scanner.scan_ports(ports, protocol=proto)
     elif getattr(args, "services", False):
         ports = service_registry.get_all_ports(protocol=proto)
         if not ports:
             print("No services defined in registry for protocol.")
             return 0
+        results = scanner.scan_ports(ports, protocol=proto)
+    elif getattr(args, "all", False):
+        results = scanner.scan_all_listening(protocol=proto)
+        if not results:
+            print(f"No active {proto.value.upper()} listeners detected.")
+            return 0
     else:
         # Default ports from config
         ports = config.default_ports
+        results = scanner.scan_ports(ports, protocol=proto)
 
-    results = scanner.scan_ports(ports, protocol=proto)
     print(formatter.format_check_results(results, as_json=args.json))
 
     # Exit code: 0 if all ports available, 2 if any port is occupied
@@ -449,3 +476,74 @@ def handle_compose(
         compose_file=args.file,
         force=args.force,
     )
+
+
+def handle_doctor(args: argparse.Namespace, formatter: OutputFormatter) -> int:
+    """Handle 'doctor' command to check OS compatibility and tooling."""
+    checks: list[dict[str, Any]] = []
+
+    try:
+        import psutil
+
+        checks.append(
+            {
+                "name": "psutil",
+                "available": True,
+                "detail": f"v{psutil.__version__} (primary socket & process inspection)",
+            }
+        )
+    except Exception as err:
+        checks.append({"name": "psutil", "available": False, "detail": str(err)})
+
+    if sys.platform.startswith("linux"):
+        ss_path = shutil.which("ss")
+        checks.append(
+            {
+                "name": "Linux ss",
+                "available": bool(ss_path),
+                "detail": ss_path or "Not found (install iproute2 for socket fallback)",
+            }
+        )
+    elif sys.platform == "win32":
+        netstat_path = shutil.which("netstat")
+        checks.append(
+            {
+                "name": "Windows netstat",
+                "available": bool(netstat_path),
+                "detail": netstat_path or "Not found",
+            }
+        )
+
+    docker_path = shutil.which("docker")
+    checks.append(
+        {
+            "name": "Docker CLI",
+            "available": bool(docker_path),
+            "detail": docker_path or "Not found (optional; needed for 'compose' command)",
+        }
+    )
+
+    try:
+        compose_prefix = DockerComposeRunner.get_compose_command_prefix()
+        checks.append(
+            {
+                "name": "Docker Compose",
+                "available": True,
+                "detail": " ".join(compose_prefix),
+            }
+        )
+    except ComposeError as err:
+        checks.append({"name": "Docker Compose", "available": False, "detail": str(err)})
+
+    config_file = Config._find_config_file(args.config)
+    report: dict[str, Any] = {
+        "version": __version__,
+        "platform": f"{platform.system()} {platform.release()}",
+        "machine": platform.machine(),
+        "python_version": platform.python_version(),
+        "is_elevated": is_root(),
+        "config_file": str(config_file) if config_file else None,
+        "checks": checks,
+    }
+    print(formatter.format_doctor(report, as_json=args.json))
+    return 0

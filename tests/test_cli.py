@@ -276,3 +276,42 @@ def test_main_entrypoint():
 
         main()
         mock_exit.assert_called_once_with(0)
+
+
+def test_cli_check_all_occupied_and_empty(capsys):
+    mock_info = PortInfo(
+        port=9090,
+        protocol=Protocol.TCP,
+        status=PortStatus.OCCUPIED,
+        local_address="127.0.0.1:9090",
+        processes=[ProcessInfo(pid=4242, name="api")],
+    )
+    with patch("portpilot.scanner.PortScanner.scan_all_listening", return_value=[mock_info]):
+        code = run_cli(["check", "--all", "--no-color"])
+        assert code == 2
+        captured = capsys.readouterr()
+        assert "9090" in captured.out
+        assert "api" in captured.out
+
+    with patch("portpilot.scanner.PortScanner.scan_all_listening", return_value=[]):
+        code = run_cli(["check", "--all", "--no-color"])
+        assert code == 0
+        captured = capsys.readouterr()
+        assert "No active TCP listeners detected" in captured.out
+
+
+def test_cli_doctor_text_and_json(capsys):
+    import json
+
+    code_text = run_cli(["doctor", "--no-color"])
+    assert code_text == 0
+    out_text = capsys.readouterr().out
+    assert "PORTPILOT ENVIRONMENT DOCTOR" in out_text
+    assert "psutil" in out_text
+
+    code_json = run_cli(["doctor", "--json"])
+    assert code_json == 0
+    data = json.loads(capsys.readouterr().out)
+    assert "platform" in data
+    assert "python_version" in data
+    assert any(c["name"] == "psutil" and c["available"] for c in data["checks"])
