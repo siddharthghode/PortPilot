@@ -57,6 +57,14 @@ class OutputFormatter:
 
         lines: list[str] = []
         occupied_count = sum(1 for r in results if r.status == PortStatus.OCCUPIED)
+        has_restricted_pid = any(
+            r.status == PortStatus.PERMISSION_DENIED
+            or (
+                r.status == PortStatus.OCCUPIED
+                and (not r.processes or any(p.pid == 0 for p in r.processes))
+            )
+            for r in results
+        )
 
         # Header
         lines.append(
@@ -119,6 +127,13 @@ class OutputFormatter:
         else:
             lines.append(
                 self.colors.green(f"All {len(results)} ports available. No conflicts detected.")
+            )
+
+        if has_restricted_pid:
+            lines.append(
+                self.colors.gray(
+                    "Note: PID/process details for system or other users' sockets are hidden by OS permissions. Run with sudo (e.g. 'sudo portpilot check') to view PIDs."
+                )
             )
 
         return "\n".join(lines)

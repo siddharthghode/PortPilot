@@ -39,6 +39,28 @@ def test_formatter_check_results_multi_process():
     assert "Found 1 occupied port" in out
 
 
+def test_formatter_check_results_restricted_pid_hint():
+    formatter = OutputFormatter(color_enabled=False)
+    restricted_proc = ProcessInfo(
+        pid=0,
+        name="<access-restricted>",
+        username="<elevated/system>",
+        status="restricted",
+    )
+    info = PortInfo(
+        port=5432,
+        protocol=Protocol.TCP,
+        status=PortStatus.OCCUPIED,
+        local_address="127.0.0.1:5432",
+        processes=[restricted_proc],
+        services=["PostgreSQL"],
+    )
+
+    out = formatter.format_check_results([info], as_json=False)
+    assert "5432" in out
+    assert "sudo portpilot check" in out
+
+
 def test_formatter_inspect_empty_and_restricted():
     formatter = OutputFormatter(color_enabled=False)
 
