@@ -1,0 +1,14 @@
+services:
+  portpilot:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: ${PORTPILOT_IMAGE:-portpilot}:${PORTPILOT_TAG:-latest}
+    network_mode: host
+    pid: host
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      - NO_COLOR=${NO_COLOR:-}
